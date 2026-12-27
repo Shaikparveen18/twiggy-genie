@@ -1,6 +1,6 @@
 """Twiggy Genie commerce API + MCP server. Dataset-backed demo implementation."""
 from __future__ import annotations
-import json, os, math, secrets, time, asyncio
+import json, os, math, secrets, time, asyncio,re
 from pathlib import Path
 from datetime import datetime, timezone
 from typing import Optional, Literal
@@ -30,8 +30,14 @@ class SearchRequest(BaseModel): city:Optional[str]=None; cuisine:Optional[str]=N
 class AddRequest(BaseModel): dish_id:str; quantity:int=Field(1,ge=1,le=20)
 class PreviewRequest(BaseModel):
     address:Optional[str]=None
-class PlaceRequest(BaseModel): confirmation_id:str
-class ChatRequest(BaseModel): message:str
+class PlaceRequest(BaseModel):
+    confirmation_id: str
+
+class HighValueConsentRequest(BaseModel):
+    approved_total: float = Field(..., gt=2000)
+
+class ChatRequest(BaseModel):
+    message: str
 
 def auth(authorization:Optional[str]=Header(None)):
     token=(authorization or '').removeprefix('Bearer ').strip()
@@ -57,6 +63,15 @@ def eta_for(r, d, profile):
     return int(d['prep_minutes'])+travel
 
 def cart_for(uid): return carts.setdefault(uid,[])
+def invalidate_order_approvals(uid):
+    # Invalidate the normal order confirmation.
+    old_confirmation = users[uid].pop('pending_confirmation', None)
+
+    if old_confirmation:
+        confirmations.pop(old_confirmation, None)
+
+    # Invalidate any pending high-value approval.
+    users[uid].pop('pending_high_value', None)
 def cart_view(uid):
     items=[]; total=0
     for line in cart_for(uid):
@@ -170,9 +185,13 @@ def add_item(a:AddRequest,uid:str=Depends(auth)):
     p=users[uid]['profile']; r=restaurants[d['restaurant_id']]
     if not safe_dish(d,p): raise HTTPException(400,'Blocked: dish conflicts with diet or allergen profile')
     if not r['is_open']: raise HTTPException(400,'Restaurant is closed')
+
     line=next((x for x in cart_for(uid) if x['dish_id']==a.dish_id),None)
     if line: line['quantity']+=a.quantity
     else: cart_for(uid).append({'dish_id':a.dish_id,'quantity':a.quantity})
+
+    invalidate_order_approvals(uid)
+
     return cart_view(uid)
 @app.get('/api/cart')
 def view_cart(uid:str=Depends(auth)): return cart_view(uid)
@@ -192,11 +211,7 @@ def remove_cart_item(dish_id: str, uid: str = Depends(auth)):
         if x['dish_id'] != dish_id
     ]
 
-    # Invalidate an existing preview because the cart changed.
-    old_confirmation = users[uid].pop('pending_confirmation', None)
-
-    if old_confirmation:
-        confirmations.pop(old_confirmation, None)
+    invalidate_order_approvals(uid)
 
     return {
         'message': 'Item removed successfully',
@@ -204,7 +219,10 @@ def remove_cart_item(dish_id: str, uid: str = Depends(auth)):
     }
 
 @app.delete('/api/cart')
-def clear_cart(uid:str=Depends(auth)): carts[uid]=[]; return cart_view(uid)
+def clear_cart(uid: str = Depends(auth)):
+    carts[uid] = []
+    invalidate_order_approvals(uid)
+    return cart_view(uid)
 @app.patch('/api/cart/items/{dish_id}')
 def update_cart_quantity(
     dish_id: str,
@@ -232,19 +250,114 @@ def update_cart_quantity(
         line['quantity'] = quantity
 
     # Cancel an old preview because the cart changed.
-    old_confirmation = users[uid].pop('pending_confirmation', None)
-
-    if old_confirmation:
-        confirmations.pop(old_confirmation, None)
+    invalidate_order_approvals(uid)
 
     return cart_view(uid)
 @app.post('/api/orders/preview')
-def preview_order(a:PreviewRequest,uid:str=Depends(auth)):
-    total,eta=validate_cart(uid)
-    if total>2000: return {'requires_extra_confirmation':True,'message':f'Your cart is ₹{total}, above ₹2,000. Please explicitly confirm this higher amount before proceeding.','total':total}
-    cid=secrets.token_urlsafe(24); confirmations[cid]={'user':uid,'expires':time.time()+300,'total':total,'address':a.address or users[uid]['profile'].get('address',''),'cart': [x.copy() for x in cart_for(uid)]}; users[uid]['pending_confirmation']=cid
-    return {'confirmation_id':cid,'expires_in_seconds':300,'total':total,'eta_minutes':eta,'items':cart_view(uid)['items'],'message':'Review the cart and say yes to place this order.'}
+def preview_order(a: PreviewRequest, uid: str = Depends(auth)):
+    total, eta = validate_cart(uid)
 
+    # Invalidate any previous confirmation.
+    old_confirmation = users[uid].pop('pending_confirmation', None)
+    if old_confirmation:
+        confirmations.pop(old_confirmation, None)
+
+    # High-value orders require separate approval.
+    if total > 2000:
+        users[uid]['pending_high_value'] = {
+            'total': total,
+            'cart': [x.copy() for x in cart_for(uid)],
+            'address': a.address or users[uid]['profile'].get('address', '')
+        }
+
+        return {
+            'requires_extra_confirmation': True,
+            'total': total,
+            'message': (
+                f'Your cart is ₹{total}, above ₹2,000. '
+                f'Reply YES to approve this exact amount before proceeding.'
+            )
+        }
+
+    # A normal preview cancels any previous high-value approval request.
+    users[uid].pop('pending_high_value', None)
+
+    cid = secrets.token_urlsafe(24)
+
+    confirmations[cid] = {
+        'user': uid,
+        'expires': time.time() + 300,
+        'total': total,
+        'address': a.address or users[uid]['profile'].get('address', ''),
+        'cart': [x.copy() for x in cart_for(uid)]
+    }
+
+    users[uid]['pending_confirmation'] = cid
+
+    return {
+        'confirmation_id': cid,
+        'expires_in_seconds': 300,
+        'total': total,
+        'eta_minutes': eta,
+        'items': cart_view(uid)['items'],
+        'message': 'Review the cart and say yes to place this order.'
+    }
+@app.post('/api/orders/confirm-high-value')
+def confirm_high_value_order(
+    a: HighValueConsentRequest,
+    uid: str = Depends(auth)
+):
+    pending = users[uid].get('pending_high_value')
+
+    if not pending:
+        raise HTTPException(
+            400,
+            'No high-value order is waiting for approval. Preview again.'
+        )
+
+    # Recheck that the cart has not changed.
+    if cart_for(uid) != pending['cart']:
+        users[uid].pop('pending_high_value', None)
+        raise HTTPException(
+            409,
+            'Cart changed after the high-value preview. Preview again.'
+        )
+
+    # Revalidate the cart and its current total.
+    total, eta = validate_cart(uid)
+
+    if total != pending['total'] or a.approved_total != pending['total']:
+        users[uid].pop('pending_high_value', None)
+        raise HTTPException(
+            409,
+            'Approved amount does not match the current cart. Preview again.'
+        )
+
+    # Create the normal five-minute confirmation.
+    cid = secrets.token_urlsafe(24)
+
+    confirmations[cid] = {
+        'user': uid,
+        'expires': time.time() + 300,
+        'total': total,
+        'address': pending['address'],
+        'cart': [x.copy() for x in cart_for(uid)]
+    }
+
+    users[uid].pop('pending_high_value', None)
+    users[uid]['pending_confirmation'] = cid
+
+    return {
+        'confirmation_id': cid,
+        'expires_in_seconds': 300,
+        'total': total,
+        'eta_minutes': eta,
+        'items': cart_view(uid)['items'],
+        'message': (
+            'High-value amount approved. Review the order and say YES '
+            'again to place it.'
+        )
+    }
 @app.post('/api/orders/place')
 def place_order_api(a: PlaceRequest, uid: str = Depends(auth)):
     c = confirmations.get(a.confirmation_id)
@@ -322,12 +435,53 @@ def simulator_tick():
 
 # Simple deterministic Genie chat: constrained search and cart editing.
 @app.post('/api/chat')
+
 def chat(c: ChatRequest, uid: str = Depends(auth)):
     msg = c.message.lower()
+
+    # Hinglish support: normalize common Hindi phrases.
+    hinglish_phrases = [
+        ("peanut mat add karna", "no peanut"),
+        ("moongfali mat add karna", "no peanut"),
+        ("peanuts mat daalna", "no peanuts"),
+        ("peanut mat daalna", "no peanut"),
+        ("bina moongfali", "no peanut"),
+        ("bina peanuts", "no peanuts"),
+        ("bina peanut", "no peanut"),
+        ("sabse jaldi", "fastest"),
+        ("kam teekha", "less spicy"),
+        ("kam tikha", "less spicy"),
+        ("zyada teekha", "spicy"),
+        ("bahut teekha", "spicy"),
+        ("ke andar", "under"),
+        ("rupaye", ""),
+        ("rupees", ""),
+        ("mujhe", ""),
+        ("chahiye", ""),
+        ("kuch", ""),
+        ("dikhao", "show"),
+        ("batao", "show"),
+        ("order karo", "order"),
+        ("kar do", ""),
+        ("jaldi", "fast"),
+        ("sasta", "cheap"),
+        ("mehenga", "expensive"),
+        ("shakahari", "vegetarian"),
+        ("anda wala", "eggetarian"),
+        ("non veg", "nonveg"),
+        ("mat daalna", "no"),
+    ]
+
+    for hindi, english in hinglish_phrases:
+        msg = msg.replace(hindi, english)
+
+# Convert "300 under" into "under 300".
+    msg = re.sub(
+    r'₹?\s*(\d{1,5})\s+under\b',
+    r'under \1',
+    msg
+)
     p = users[uid]['profile']
-
-    import re
-
     # 1. Handle a dish selected from a frontend suggestion card.
     selected = re.search(r'\b(?:choose|add)\s+(D\d+)\b', msg, re.I)
 
@@ -361,8 +515,32 @@ def chat(c: ChatRequest, uid: str = Depends(auth)):
         }
 
     # 2. Confirm an order only after an order preview.
-    if any(w in msg for w in ('yes', 'confirm', 'place order')) and users[uid].get('pending_confirmation'):
+        # 2. First YES: approve the exact high-value amount.
+    affirmative = re.search(
+        r'\b(?:yes|yeah|yep|confirm|place order)\b',
+        msg
+    )
+
+    if affirmative and users[uid].get('pending_high_value'):
+        pending = users[uid]['pending_high_value']
+
+        result = confirm_high_value_order(
+            HighValueConsentRequest(
+                approved_total=pending['total']
+            ),
+            uid
+        )
+
+        return {
+            **result,
+            'reply': result['message'],
+            'tool_calls': ['confirm_high_value_order', 'preview_order']
+        }
+
+    # 3. Second YES: place the order after normal preview confirmation.
+    if affirmative and users[uid].get('pending_confirmation'):
         cid = users[uid].pop('pending_confirmation')
+
         return place_order_api(
             PlaceRequest(confirmation_id=cid),
             uid
@@ -385,6 +563,7 @@ def chat(c: ChatRequest, uid: str = Depends(auth)):
 
         if line:
             line['quantity'] = 2
+            invalidate_order_approvals(uid)
 
         return {
             'reply': 'Done - I changed the last selected dish to quantity 2. Please review your cart.',
@@ -422,11 +601,7 @@ def chat(c: ChatRequest, uid: str = Depends(auth)):
 
     if 'clear cart' in msg:
         carts[uid] = []
-
-        old_confirmation = users[uid].pop('pending_confirmation', None)
-
-        if old_confirmation:
-            confirmations.pop(old_confirmation, None)
+        invalidate_order_approvals(uid)
 
         return {
             'reply': 'I cleared your cart.',
@@ -556,12 +731,9 @@ def chat(c: ChatRequest, uid: str = Depends(auth)):
             carts[uid] = [
                 line for line in cart_for(uid)
                 if line['dish_id'] != old_id
-        ]
+            ]
 
-            old_confirmation = users[uid].pop('pending_confirmation', None)
-
-            if old_confirmation:
-                confirmations.pop(old_confirmation, None)
+            invalidate_order_approvals(uid)
     # 12. Apply spice filters.
     if spice:
         candidates = [
@@ -760,18 +932,34 @@ try:
         return cart_view(current_user())
 
     # Helper used by the preview tool.
+        # Helper used by the preview tool.
     def preview_order_impl(uid: str) -> dict:
         total, eta = validate_cart(uid)
 
+        # Invalidate any previous confirmation.
+        old_confirmation = users[uid].pop('pending_confirmation', None)
+        if old_confirmation:
+            confirmations.pop(old_confirmation, None)
+
+        # High-value orders require separate approval.
         if total > 2000:
+            users[uid]['pending_high_value'] = {
+                'total': total,
+                'cart': [x.copy() for x in cart_for(uid)],
+                'address': users[uid]['profile'].get('address', '')
+            }
+
             return {
                 "requires_extra_confirmation": True,
                 "total": total,
                 "message": (
-                    "Cart exceeds ₹2,000. Obtain explicit renewed "
-                    "user consent before proceeding."
+                    "Your cart is above ₹2,000. "
+                    "Approve this exact amount before proceeding."
                 )
             }
+
+        # A normal preview clears any previous high-value request.
+        users[uid].pop('pending_high_value', None)
 
         confirmation_id = secrets.token_urlsafe(24)
 
@@ -780,7 +968,7 @@ try:
             "expires": time.time() + 300,
             "total": total,
             "address": users[uid]["profile"].get("address", ""),
-            "cart": list(cart_for(uid))
+            "cart": [x.copy() for x in cart_for(uid)]
         }
 
         users[uid]["pending_confirmation"] = confirmation_id
@@ -800,6 +988,17 @@ try:
         """Validate cart and generate a five-minute confirmation ID."""
 
         return preview_order_impl(current_user())
+        # TOOL 6: Approve a high-value order.
+    @mcp.tool()
+    def approve_high_value_order(approved_total: float) -> dict:
+        """Approve the exact total of a high-value cart without placing the order."""
+
+        uid = current_user()
+
+        return confirm_high_value_order(
+            HighValueConsentRequest(approved_total=approved_total),
+            uid
+        )
 
     # TOOL 6: Place order.
     @mcp.tool()

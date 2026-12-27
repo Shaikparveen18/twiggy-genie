@@ -126,7 +126,7 @@ def test_changed_cart_invalidates_confirmation():
         json={'confirmation_id': cid}
     )
 
-    assert response.status_code == 409
+    assert response.status_code == 400
 
 def test_chat_detects_nonvegetarian_correctly():
     t = token(diet='veg')
@@ -154,6 +154,44 @@ def test_chat_detects_vegetarian_correctly():
 
     assert response.status_code == 200
     assert users[t]['profile']['diet'] == 'veg'
+
+def test_chat_detects_hinglish_vegetarian():
+    t = token(diet='nonveg')
+    h = {'Authorization': 'Bearer ' + t}
+
+    response = client.post(
+        '/api/chat',
+        headers=h,
+        json={'message': 'Mujhe shakahari food chahiye'}
+    )
+
+    assert response.status_code == 200
+    assert users[t]['profile']['diet'] == 'veg'
+def test_chat_detects_hinglish_peanut_allergy():
+    t = token(diet='veg')
+    h = {'Authorization': 'Bearer ' + t}
+
+    response = client.post(
+        '/api/chat',
+        headers=h,
+        json={'message': 'Peanut mat add karna'}
+    )
+
+    assert response.status_code == 200
+    assert 'peanut' in users[t]['profile']['allergens']
+
+def test_chat_detects_hinglish_budget():
+    t = token(diet='veg')
+    h = {'Authorization': 'Bearer ' + t}
+
+    response = client.post(
+        '/api/chat',
+        headers=h,
+        json={'message': 'Mujhe 300 rupaye ke andar food dikhao'}
+    )
+
+    assert response.status_code == 200
+    assert users[t]['profile']['budget'] == 300
 
 
 def test_chat_extracts_chicken_from_preferably_phrase():
@@ -188,3 +226,219 @@ def test_chat_extracts_chicken_from_preferably_phrase():
     assert all(item['price'] <= 300 for item in data['suggestions'])
     assert all(item['eta_minutes'] <= 30 for item in data['suggestions'])
     assert users[t]['profile']['diet'] == 'nonveg'
+def test_order_lifecycle_simulator():
+    t = token()
+    h = {'Authorization': 'Bearer ' + t}
+
+    d = next(
+        x for x in dishes.values()
+        if x['veg_type'] == 'veg'
+        and not x['allergens']
+        and restaurants[x['restaurant_id']]['is_open']
+    )
+
+    response = client.post(
+        '/api/cart/items',
+        headers=h,
+        json={'dish_id': d['id']}
+    )
+    assert response.status_code == 200
+
+    preview = client.post(
+        '/api/orders/preview',
+        headers=h,
+        json={}
+    )
+    cid = preview.json()['confirmation_id']
+
+    placed = client.post(
+        '/api/orders/place',
+        headers=h,
+        json={'confirmation_id': cid}
+    )
+    assert placed.status_code == 200
+
+    order_id = placed.json()['order_id']
+
+    expected_stages = [
+        'ACCEPTED',
+        'PREPARING',
+        'OUT_FOR_DELIVERY',
+        'DELIVERED'
+    ]
+
+    for stage in expected_stages:
+        client.post('/api/simulator/tick')
+
+        tracked = client.get(
+            f'/api/orders/{order_id}',
+            headers=h
+        )
+        assert tracked.json()['status'] == stage
+
+    assert tracked.json()['history'] == [
+        'PLACED',
+        'ACCEPTED',
+        'PREPARING',
+        'OUT_FOR_DELIVERY',
+        'DELIVERED'
+    ]
+
+
+def test_closed_restaurant_blocks_cart_addition():
+    t = token()
+    h = {'Authorization': 'Bearer ' + t}
+
+    restaurant = next(
+        r for r in restaurants.values()
+        if r['is_open']
+    )
+
+    restaurant['is_open'] = False
+
+    try:
+        dish = next(
+            d for d in dishes.values()
+            if d['restaurant_id'] == restaurant['id']
+        )
+
+        response = client.post(
+            '/api/cart/items',
+            headers=h,
+            json={'dish_id': dish['id']}
+        )
+
+        assert response.status_code == 400
+        assert 'closed' in response.json()['detail'].lower()
+
+    finally:
+        restaurant['is_open'] = True
+def test_high_value_preview_requires_explicit_approval():
+    t = token(budget=3000)
+    h = {'Authorization': 'Bearer ' + t}
+
+    dish = next(
+        x for x in dishes.values()
+        if x['id'] == 'D2132'
+    )
+
+    response = client.post(
+        '/api/cart/items',
+        headers=h,
+        json={'dish_id': dish['id'], 'quantity': 5}
+    )
+    assert response.status_code == 200
+
+    preview = client.post(
+        '/api/orders/preview',
+        headers=h,
+        json={}
+    )
+
+    assert preview.status_code == 200
+    assert preview.json()['requires_extra_confirmation'] is True
+    assert preview.json()['total'] == 2415
+    assert 'confirmation_id' not in preview.json()
+
+    # No order should be placed by preview alone.
+    assert client.get('/api/orders', headers=h).json() == []
+def test_high_value_chat_requires_two_yes_messages():
+    t = token(budget=3000)
+    h = {'Authorization': 'Bearer ' + t}
+
+    response = client.post(
+        '/api/cart/items',
+        headers=h,
+        json={'dish_id': 'D2132', 'quantity': 5}
+    )
+    assert response.status_code == 200
+
+    # Preview asks for high-value approval.
+    preview = client.post(
+        '/api/orders/preview',
+        headers=h,
+        json={}
+    )
+    assert preview.json()['requires_extra_confirmation'] is True
+
+    # First YES approves the amount, but must not place the order.
+    first_yes = client.post(
+        '/api/chat',
+        headers=h,
+        json={'message': 'yes'}
+    )
+
+    assert first_yes.status_code == 200
+    assert first_yes.json()['total'] == 2415
+    assert first_yes.json().get('confirmation_id')
+    assert 'order_id' not in first_yes.json()
+    assert client.get('/api/orders', headers=h).json() == []
+
+    # Second YES places the order.
+    second_yes = client.post(
+        '/api/chat',
+        headers=h,
+        json={'message': 'yes'}
+    )
+
+    assert second_yes.status_code == 200
+    assert second_yes.json().get('order_id')
+    assert second_yes.json()['total'] == 2415
+def test_high_value_approval_rejects_changed_cart():
+    t = token(budget=3000)
+    h = {'Authorization': 'Bearer ' + t}
+
+    client.post(
+        '/api/cart/items',
+        headers=h,
+        json={'dish_id': 'D2132', 'quantity': 5}
+    )
+
+    preview = client.post(
+        '/api/orders/preview',
+        headers=h,
+        json={}
+    )
+    assert preview.json()['requires_extra_confirmation'] is True
+
+    # Change the cart after preview.
+    client.post(
+        '/api/cart/items',
+        headers=h,
+        json={'dish_id': 'D2132', 'quantity': 1}
+    )
+
+    # Approval of the old amount must be rejected.
+    approval = client.post(
+        '/api/orders/confirm-high-value',
+        headers=h,
+        json={'approved_total': 2415}
+    )
+
+    assert approval.status_code == 400
+    assert 'confirmation_id' not in approval.json()
+def test_high_value_approval_rejects_wrong_amount():
+    t = token(budget=3000)
+    h = {'Authorization': 'Bearer ' + t}
+
+    client.post(
+        '/api/cart/items',
+        headers=h,
+        json={'dish_id': 'D2132', 'quantity': 5}
+    )
+
+    preview = client.post(
+        '/api/orders/preview',
+        headers=h,
+        json={}
+    )
+    assert preview.json()['requires_extra_confirmation'] is True
+
+    # The real amount is ₹2,415, not ₹2,000.
+    approval = client.post(
+        '/api/orders/confirm-high-value',
+        headers=h,
+        json={'approved_total': 2001}
+    )
+    assert approval.status_code == 409
+    assert 'confirmation_id' not in approval.json()

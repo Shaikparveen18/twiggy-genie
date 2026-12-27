@@ -55,7 +55,7 @@ Use the returned `token` as `Authorization: Bearer <token>` for REST and MCP req
 
 ## MCP tools
 
-`search_restaurants`, `get_menu`, `add_to_cart`, `view_cart`, `preview_order`, `place_order`, `track_order`, `cancel_order`. Configure a remote MCP client to the `/mcp` URL and provide the bearer token in its Authorization header. The SDK version installed from `requirements.txt` supports Streamable HTTP. Use MCP Inspector to verify the connection.
+`search_restaurants`, `get_menu`, `add_to_cart`, `view_cart`, `preview_order`, `approve_high_value_order`, `place_order`, `track_order`, `cancel_order`. Configure a remote MCP client to the `/mcp` URL and provide the bearer token in its Authorization header. The SDK version installed from `requirements.txt` supports Streamable HTTP. Use MCP Inspector to verify the connection.
 
 ## Safety / order confirmation
 
@@ -65,9 +65,18 @@ Use the returned `token` as `Authorization: Bearer <token>` for REST and MCP req
 - `place_order` verifies confirmation ownership and expiry before consuming the ID. Each confirmation can be used only once.
 - The confirmation stores an independent cart snapshot. If the cart changes after preview, order placement is rejected and a new preview is required.
 - Order placement revalidates dietary restrictions and restaurant availability.
-- Carts and orders are scoped to the bearer-token user. Orders over INR 2,000 are blocked from ordinary preview and require a separate explicit high-value consent flow (extend this before production).
+- Carts and orders are scoped to the bearer-token user. Orders over INR 2,000 require separate explicit approval of the exact cart total. Approval generates a normal five-minute confirmation ID; a second confirmation is required before the order is placed.
 - Delivery ETA uses prep time plus Haversine travel distance at an assumed 20 km/h. If no user coordinates are provided, the city centre is used as the destination estimate.
+## Hinglish support
 
+The chat supports a limited set of common Hinglish phrases through deterministic text normalization. Examples include:
+
+- Dietary preference: `shakahari` → vegetarian.
+- Allergen exclusion: `peanut mat add karna` → no peanut.
+- Budget: `300 rupaye ke andar` → under ₹300.
+- Food preferences: `kam teekha` → less spicy; `sabse jaldi` → fastest.
+
+This is phrase-based support, not full Hindi language understanding. Unrecognized Hindi phrases may not be interpreted correctly.
 ## Current prototype limitations
 
 State is in memory and resets on restart; replace it with Postgres and hashed credentials/sessions before deployment. `/api/auth/signup` is a test-profile shortcut, not password-based production authentication. The chat uses deterministic intent heuristics rather than a hosted LLM, and its multi-turn capability is limited. The web panel is intentionally lightweight. Add durable confirmation storage, rate limiting, address geocoding, real payment/order integrations, robust auth, and streaming agent traces before production.
