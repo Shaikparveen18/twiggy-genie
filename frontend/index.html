@@ -352,6 +352,11 @@ input, select {
                         onclick="trackOrder()">
                     Track this order
                 </button>
+                <button id="cancelOrderButton"
+                    class="action secondary"
+                    onclick="cancelOrder()">
+                    Cancel this order
+                </button>
 
             </div>
 
@@ -982,6 +987,14 @@ async function trackOrder() {
         );
 
         displayOrder(order);
+        const cancelButton = $('cancelOrderButton');
+
+        if (cancelButton) {
+            cancelButton.classList.toggle(
+            'hidden',
+            !['PLACED', 'ACCEPTED'].includes(order.status)
+        );
+}
 
         say(
             'Order status: ' + order.status +
@@ -997,7 +1010,41 @@ async function trackOrder() {
 }
 
 
-// RESTORE EXISTING SESSION
+// CANCEL ORDER
+async function cancelOrder() {
+
+    if (!token || !currentOrderId) {
+        say('No order is available to cancel.');
+        return;
+    }
+
+    const confirmed = window.confirm(
+        'Are you sure you want to cancel this order?'
+    );
+
+    if (!confirmed) return;
+
+    try {
+
+        const data = await api(
+            '/api/orders/' + encodeURIComponent(currentOrderId) + '/cancel',
+            {
+                method: 'POST',
+                headers: headers()
+            }
+        );
+
+        say('Order cancelled successfully! Status: ' + data.status);
+
+        await trackOrder();
+
+    } catch (error) {
+
+        say('Cancellation error: ' + error.message);
+
+    }
+}
+
 
 // RESTORE EXISTING SESSION
 async function restoreSession() {
