@@ -1,6 +1,6 @@
 # Twiggy Genie
 
-An AI-powered food ordering assistant built with FastAPI and Model Context Protocol (MCP). It supports restaurant and dish discovery, dietary and allergen filtering, cart management, order previews, order placement, and order tracking.
+A catalogue-backed food ordering assistant built with FastAPI and Model Context Protocol (MCP). It supports restaurant and dish discovery, dietary and allergen filtering, cart management, order previews, order placement, order tracking, and order cancellation.
 
 This is a deployed prototype, not a production-hardened application.
 
@@ -78,8 +78,7 @@ Run `python scripts/evaluate.py` to execute a reproducible baseline over 25 supp
 
 ### Baseline evaluation snapshot
 
-On the included deterministic evaluator (25 of 40 intents, latest local run): **25/25 had at least one candidate**, **0 returned-candidate diet/allergen violations**, average **1 search call** per intent, average latency **36.65 ms**, and estimated LLM cost **$0.00** (no LLM used). This is a catalogue-filter baseline only: task success is reported as **not measured**; it does **not** claim complete natural-language order-task success. Run it again on your machine for a fresh measurement:
-
+On the included deterministic evaluator (25 of 40 intents, latest local run): **25/25 had at least one candidate**, **0 returned-candidate diet/allergen violations**, average **1 search call** per intent, average latency **22.23 ms**, and estimated LLM cost **$0.00** (no LLM used). This is a catalogue-filter baseline only: task success is reported as **not measured**; it does not claim complete natural-language order-task success. Run it again on your machine for a fresh measurement:
 ```bash
 python scripts/evaluate.py
 pytest -q
