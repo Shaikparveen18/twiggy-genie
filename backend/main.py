@@ -1073,7 +1073,6 @@ try:
                 if separator and scheme.lower() == "bearer"
                 else ""
             )
-
             # Reject missing or invalid tokens.
             if not token or token not in users:
                 body = json.dumps({
@@ -1109,7 +1108,7 @@ try:
     
     # Register middleware and mount MCP application.
     app.add_middleware(MCPAuthMiddleware)
-    app.mount("/mcp", mcp.streamable_http_app())
+    app.mount("/mcp/", mcp.streamable_http_app())
 
     # Start and stop the MCP session manager with FastAPI
     from contextlib import asynccontextmanager
