@@ -380,9 +380,42 @@ function headers() {
 
 
 // API RESPONSE HANDLER
+
+let recoveringSession = false;
+
 async function api(url, options = {}) {
 
-    const response = await fetch(url, options);
+    let response = await fetch(url, options);
+
+    // Recover automatically if the session has expired.
+    if (
+        response.status === 401 &&
+        url !== '/api/eval/token' &&
+        !recoveringSession
+    ) {
+        recoveringSession = true;
+
+        try {
+            const recovered = await createToken();
+
+            if (!recovered) {
+                throw new Error('Unable to create a new session.');
+            }
+
+            const retryOptions = {
+                ...options,
+                headers: {
+                    ...(options.headers || {}),
+                    'Authorization': 'Bearer ' + token
+                }
+            };
+
+            response = await fetch(url, retryOptions);
+
+        } finally {
+            recoveringSession = false;
+        }
+    }
 
     let data;
 
@@ -400,6 +433,7 @@ async function api(url, options = {}) {
 
     return data;
 }
+
 
 
 // CHAT MESSAGE DISPLAY
