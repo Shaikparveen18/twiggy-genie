@@ -1,6 +1,8 @@
 # Twiggy Genie
 
-Dataset-backed food commerce API, Streamable HTTP MCP server, and a small Genie web chat. This is a working **local prototype**, not a production-hardened deployment.
+An AI-powered food ordering assistant built with FastAPI and Model Context Protocol (MCP). It supports restaurant and dish discovery, dietary and allergen filtering, cart management, order previews, order placement, and order tracking.
+
+This is a deployed prototype, not a production-hardened application.
 
 ## Run locally
 
@@ -11,10 +13,35 @@ python -m venv .venv
 pip install -r requirements.txt
 uvicorn backend.main:app --reload
 ```
+Create and activate a virtual environment.
+
+### Windows
+
+python -m venv .venv
+.venv\Scripts\activate
+
+### Install dependencies
+
+pip install -r requirements.txt
+
+### Start the application
+
+uvicorn backend.main:app --reload
+
+### Local URLs
 
 - API docs: http://127.0.0.1:8000/docs
 - Genie UI: http://127.0.0.1:8000/app
-- MCP Streamable HTTP endpoint: http://127.0.0.1:8000/mcp
+- MCP endpoint: http://127.0.0.1:8000/mcp
+
+## Live deployment
+
+- Live application: https://twiggy-genie-m77d.onrender.com/app
+- API documentation: https://twiggy-genie-m77d.onrender.com/docs
+- Health check: https://twiggy-genie-m77d.onrender.com/
+- MCP endpoint: https://twiggy-genie-m77d.onrender.com/mcp
+
+The MCP endpoint requires a valid Bearer token in the Authorization header.
 
 ## Test token
 
