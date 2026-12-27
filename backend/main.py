@@ -1,6 +1,6 @@
 """Twiggy Genie commerce API + MCP server. Dataset-backed demo implementation."""
 from __future__ import annotations
-import json, os, math, secrets, time, asyncio,re
+import json, os, math, secrets, time, asyncio, re
 from pathlib import Path
 from datetime import datetime, timezone
 from typing import Optional, Literal
@@ -87,7 +87,10 @@ def validate_cart(uid):
         d=dishes.get(line['dish_id'])
         if not d or not safe_dish(d,profile): raise HTTPException(400,'Cart violates diet or allergen profile')
         r=restaurants[d['restaurant_id']]
-        if not r['is_open']: raise HTTPException(400,f"{r['name']} is closed")
+        if r['city'].lower() != profile['city'].lower():
+            raise HTTPException(400, 'Restaurant is outside your selected city')
+        if not r['is_open']:
+            raise HTTPException(400,f"{r['name']} is closed")
         total+=d['price']*line['quantity']; eta=max(eta,eta_for(r,d,profile))
     return total,eta
 
@@ -183,8 +186,12 @@ def add_item(a:AddRequest,uid:str=Depends(auth)):
     d=dishes.get(a.dish_id)
     if not d: raise HTTPException(404,'Dish not found')
     p=users[uid]['profile']; r=restaurants[d['restaurant_id']]
-    if not safe_dish(d,p): raise HTTPException(400,'Blocked: dish conflicts with diet or allergen profile')
-    if not r['is_open']: raise HTTPException(400,'Restaurant is closed')
+    if r['city'].lower() != p['city'].lower():
+        raise HTTPException(400, 'Restaurant is outside your selected city')
+    if not safe_dish(d,p):
+        raise HTTPException(400,'Blocked: dish conflicts with diet or allergen profile')
+    if not r['is_open']:
+        raise HTTPException(400,'Restaurant is closed')
 
     line=next((x for x in cart_for(uid) if x['dish_id']==a.dish_id),None)
     if line: line['quantity']+=a.quantity

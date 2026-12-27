@@ -2,7 +2,7 @@ import sys
 from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from fastapi.testclient import TestClient
-from backend.main import app, restaurants, dishes, users
+from backend.main import app, restaurants, dishes, users, carts
 client=TestClient(app)
 def token(diet='veg',allergens=None,city='Bengaluru',budget=500):
  r=client.post('/api/eval/token',json={'diet':diet,'allergens':allergens or [],'city':city,'budget':budget})
@@ -314,7 +314,7 @@ def test_closed_restaurant_blocks_cart_addition():
     finally:
         restaurant['is_open'] = True
 def test_high_value_preview_requires_explicit_approval():
-    t = token(budget=3000)
+    t = token(budget=3000,city='Mumbai')
     h = {'Authorization': 'Bearer ' + t}
 
     dish = next(
@@ -343,7 +343,7 @@ def test_high_value_preview_requires_explicit_approval():
     # No order should be placed by preview alone.
     assert client.get('/api/orders', headers=h).json() == []
 def test_high_value_chat_requires_two_yes_messages():
-    t = token(budget=3000)
+    t = token(budget=3000,city='Mumbai')
     h = {'Authorization': 'Bearer ' + t}
 
     response = client.post(
@@ -385,7 +385,7 @@ def test_high_value_chat_requires_two_yes_messages():
     assert second_yes.json().get('order_id')
     assert second_yes.json()['total'] == 2415
 def test_high_value_approval_rejects_changed_cart():
-    t = token(budget=3000)
+    t = token(budget=3000,city='Mumbai')
     h = {'Authorization': 'Bearer ' + t}
 
     client.post(
@@ -418,7 +418,7 @@ def test_high_value_approval_rejects_changed_cart():
     assert approval.status_code == 400
     assert 'confirmation_id' not in approval.json()
 def test_high_value_approval_rejects_wrong_amount():
-    t = token(budget=3000)
+    t = token(budget=3000,city='Mumbai')
     h = {'Authorization': 'Bearer ' + t}
 
     client.post(
@@ -442,3 +442,46 @@ def test_high_value_approval_rejects_wrong_amount():
     )
     assert approval.status_code == 409
     assert 'confirmation_id' not in approval.json()
+def test_user_cannot_add_dish_from_another_city():
+    t = token(city='Bengaluru')
+    h = {'Authorization': 'Bearer ' + t}
+
+    d = next(
+        x for x in dishes.values()
+        if restaurants[x['restaurant_id']]['city'] == 'Mumbai'
+        and x['veg_type'] == 'veg'
+        and restaurants[x['restaurant_id']]['is_open']
+    )
+
+    response = client.post(
+        '/api/cart/items',
+        headers=h,
+        json={'dish_id': d['id']}
+    )
+
+    assert response.status_code == 400
+    assert 'outside your selected city' in response.json()['detail']
+
+
+def test_order_preview_rejects_dish_from_another_city():
+    t = token(city='Bengaluru')
+    h = {'Authorization': 'Bearer ' + t}
+
+    d = next(
+        x for x in dishes.values()
+        if restaurants[x['restaurant_id']]['city'] == 'Mumbai'
+        and x['veg_type'] == 'veg'
+        and restaurants[x['restaurant_id']]['is_open']
+    )
+
+    # Simulate an invalid cart entry bypassing the add-item endpoint.
+    carts[t] = [{'dish_id': d['id'], 'quantity': 1}]
+
+    response = client.post(
+        '/api/orders/preview',
+        headers=h,
+        json={}
+    )
+
+    assert response.status_code == 400
+    assert 'outside your selected city' in response.json()['detail']
