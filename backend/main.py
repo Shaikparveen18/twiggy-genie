@@ -838,6 +838,7 @@ def chat(c: ChatRequest, uid: str = Depends(auth)):
 # MCP Streamable HTTP with bearer-token authentication
 try:
     from mcp.server.fastmcp import FastMCP
+    from mcp.server.transport_security import TransportSecuritySettings
     from contextvars import ContextVar
     from starlette.types import ASGIApp, Scope, Receive, Send
 
@@ -849,7 +850,13 @@ try:
         "Twiggy Genie",
         stateless_http=True,
         json_response=True,
-        streamable_http_path="/"
+        streamable_http_path="/",
+        transport_security=TransportSecuritySettings(
+            allowed_hosts=[
+                "twiggy-genie-m77d.onrender.com",
+                "twiggy-genie-m77d.onrender.com:*"
+            ]
+        )
     )
 
     def current_user():
