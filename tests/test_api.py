@@ -2,7 +2,7 @@ import sys
 from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from fastapi.testclient import TestClient
-from backend.main import app, restaurants, dishes
+from backend.main import app, restaurants, dishes, users
 client=TestClient(app)
 def token(diet='veg',allergens=None,city='Bengaluru',budget=500):
  r=client.post('/api/eval/token',json={'diet':diet,'allergens':allergens or [],'city':city,'budget':budget})
@@ -127,3 +127,64 @@ def test_changed_cart_invalidates_confirmation():
     )
 
     assert response.status_code == 409
+
+def test_chat_detects_nonvegetarian_correctly():
+    t = token(diet='veg')
+    h = {'Authorization': 'Bearer ' + t}
+
+    response = client.post(
+        '/api/chat',
+        headers=h,
+        json={'message': 'I want non-vegetarian chicken'}
+    )
+
+    assert response.status_code == 200
+    assert users[t]['profile']['diet'] == 'nonveg'
+
+
+def test_chat_detects_vegetarian_correctly():
+    t = token(diet='nonveg')
+    h = {'Authorization': 'Bearer ' + t}
+
+    response = client.post(
+        '/api/chat',
+        headers=h,
+        json={'message': 'I want vegetarian food'}
+    )
+
+    assert response.status_code == 200
+    assert users[t]['profile']['diet'] == 'veg'
+
+
+def test_chat_extracts_chicken_from_preferably_phrase():
+    t = token(
+        diet='nonveg',
+        allergens=['peanut'],
+        budget=300
+    )
+    h = {'Authorization': 'Bearer ' + t}
+
+    response = client.post(
+        '/api/chat',
+        headers=h,
+        json={
+            'message': (
+                'I want something spicy and non-vegetarian '
+                'under 300, preferably chicken, arriving '
+                'within 30 minutes. No peanuts.'
+            )
+        }
+    )
+
+    assert response.status_code == 200
+
+    data = response.json()
+
+    assert data.get('suggestions')
+    assert all(
+        'chicken' in item['dish'].lower()
+        for item in data['suggestions']
+    )
+    assert all(item['price'] <= 300 for item in data['suggestions'])
+    assert all(item['eta_minutes'] <= 30 for item in data['suggestions'])
+    assert users[t]['profile']['diet'] == 'nonveg'

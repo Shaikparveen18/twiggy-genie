@@ -444,12 +444,12 @@ def chat(c: ChatRequest, uid: str = Depends(auth)):
     # 7. Read and update dietary preference.
     if re.search(r'\b(jain)\b', msg):
         p['diet'] = 'jain'
-    elif re.search(r'\b(vegetarian|veg)\b', msg):
-        p['diet'] = 'veg'
-    elif re.search(r'\b(eggetarian)\b', msg):
-        p['diet'] = 'eggetarian'
     elif re.search(r'\b(non[- ]?vegetarian|nonveg)\b', msg):
         p['diet'] = 'nonveg'
+    elif re.search(r'\b(eggetarian)\b', msg):
+        p['diet'] = 'eggetarian'
+    elif re.search(r'\b(vegetarian|veg)\b', msg):
+        p['diet'] = 'veg'
 
     # 8. Read and update allergen restrictions.
     allergen_words = {
@@ -508,7 +508,8 @@ def chat(c: ChatRequest, uid: str = Depends(auth)):
         r'\bno\s+(?:peanuts?|milk|dairy|eggs?|gluten|wheat|shellfish|soy|soya|tree nuts?)\b',
         r'\b(?:arrives?|arriving|within|in)\b',
         r'\b(?:minutes?|mins?)\b',
-        r'\b(?:i|me|want|would|like|to|order|find|search|show|give|suggest|recommend|please|some|any|food|dish|for|the|a|an|my|nearby|available|availability|is|are|was|were|on|at|do|does|there|dataset|menu|spicy|less|quickest|cheapest|price|lowest|fastest|something|that|anything)\b'
+        r'\b(?:i|me|want|would|like|to|order|find|search|show|give|suggest|recommend|please|some|any|food|dish|for|the|a|an|my|nearby|available|availability|is|are|was|were|on|at|do|does|there|dataset|menu|spicy|less|quickest|cheapest|price|lowest|fastest|something|that|anything)\b',
+        r'\b(?:and|preferably)\b'
     ]
 
     for pattern in remove_patterns:
